@@ -1,0 +1,1130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Air Canvas — Draw in Mid-Air</title>
+<meta name="description" content="Draw in mid-air using your webcam and one hand. Real-time hand tracking, gesture-driven toolbar, multi-tool drawing engine — runs fully in your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg: #131418;
+    --bg-deep: #0c0d10;
+    --panel: rgba(23,24,29,0.74);
+    --panel-solid: #1a1b21;
+    --line: rgba(255,255,255,0.09);
+    --amber: #f2a93b;
+    --amber-dim: #a97a2f;
+    --violet: #8c7cf6;
+    --text: #ece9e2;
+    --text-dim: #93949c;
+    --text-faint: #5b5c64;
+    --danger: #e8604c;
+    --ok: #63c88a;
+    --mono: 'IBM Plex Mono', ui-monospace, monospace;
+    --display: 'Space Grotesk', sans-serif;
+    --radius: 10px;
+  }
+  *{ box-sizing: border-box; }
+  html,body{ height:100%; }
+  body{
+    margin:0;
+    background: radial-gradient(120% 140% at 50% -10%, #1c1e24 0%, var(--bg-deep) 60%);
+    color: var(--text);
+    font-family: var(--display);
+    overflow-x:hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  #app{ min-height:100vh; display:flex; flex-direction:column; }
+
+  /* ---------- Top bar ---------- */
+  .topbar{
+    display:flex; align-items:center; gap:18px;
+    padding: 14px 22px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), transparent);
+  }
+  .brand{
+    font-family: var(--mono); font-weight:600; letter-spacing:0.14em;
+    font-size:13px; color: var(--text); display:flex; align-items:center; gap:8px;
+  }
+  .brand-dot{
+    width:8px; height:8px; border-radius:50%; background: var(--danger);
+    box-shadow: 0 0 8px var(--danger);
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes pulse{ 0%,100%{ opacity:1; } 50%{ opacity:0.35; } }
+  .status{
+    font-family: var(--mono); font-size:12px; letter-spacing:0.06em;
+    color: var(--text-dim);
+    flex:1;
+    text-align:center;
+  }
+  .topbar-actions{ display:flex; gap:8px; }
+  .chip{
+    font-family: var(--mono); font-size:11px; letter-spacing:0.05em;
+    background: transparent; border:1px solid var(--line); color: var(--text-dim);
+    padding:6px 11px; border-radius:999px; cursor:pointer; transition: all .15s ease;
+  }
+  .chip[data-active="true"]{ color: var(--bg-deep); background: var(--amber); border-color: var(--amber); }
+  .chip:hover{ border-color: var(--amber); }
+
+  /* ---------- Stage ---------- */
+  .stage{
+    flex:1; display:flex; gap:20px; padding: 20px 22px 10px;
+    align-items:flex-start; flex-wrap:wrap; justify-content:center;
+  }
+  .viewfinder{
+    position:relative;
+    width: min(960px, 100%);
+    aspect-ratio: 4 / 3;
+    background: #000;
+    border-radius: 14px;
+    overflow:hidden;
+    box-shadow: 0 30px 60px -20px rgba(0,0,0,0.6), inset 0 0 0 1px rgba(255,255,255,0.05);
+  }
+  .mirror-wrap{ position:absolute; inset:0; transform: scaleX(-1); }
+  .mirror-wrap.no-mirror{ transform:none; }
+  #cam, #inkLayer, #cursorLayer{
+    position:absolute; inset:0; width:100%; height:100%;
+    object-fit: cover;
+  }
+  #cam{ filter: saturate(0.92) brightness(0.96); }
+
+  .bracket{
+    position:absolute; width:34px; height:34px; pointer-events:none;
+    border: 2px solid var(--amber); opacity:0.75;
+  }
+  .bracket.tl{ top:14px; left:14px; border-right:none; border-bottom:none; border-radius: 6px 0 0 0; }
+  .bracket.tr{ top:14px; right:14px; border-left:none; border-bottom:none; border-radius: 0 6px 0 0; }
+  .bracket.bl{ bottom:14px; left:14px; border-right:none; border-top:none; border-radius: 0 0 0 6px; }
+  .bracket.br{ bottom:14px; right:14px; border-left:none; border-top:none; border-radius: 0 0 6px 0; }
+
+  .gesture-hud{
+    position:absolute; left:16px; bottom:16px;
+    background: var(--panel); backdrop-filter: blur(10px);
+    border:1px solid var(--line); border-radius: 8px;
+    padding: 8px 12px; font-family: var(--mono); font-size:11px;
+    display:flex; gap:16px;
+  }
+  .hud-row{ display:flex; flex-direction:column; gap:2px; }
+  .hud-label{ color: var(--text-faint); letter-spacing:0.08em; font-size:9px; }
+  .hud-value{ color: var(--amber); font-weight:600; letter-spacing:0.04em; }
+
+  .start-overlay{
+    position:absolute; inset:0; z-index:5;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:12px; text-align:center; padding: 20px;
+    background: radial-gradient(80% 80% at 50% 40%, rgba(30,31,38,0.92), rgba(10,10,12,0.97));
+  }
+  .start-overlay h1{ font-size: clamp(26px,4vw,38px); margin:0; letter-spacing:-0.01em; }
+  .start-overlay p{ color: var(--text-dim); margin:0; max-width: 420px; font-size:14px; line-height:1.5; }
+  .start-overlay .hint{ font-family: var(--mono); font-size:11px; color: var(--text-faint); margin-top:10px; }
+  .primary-btn{
+    font-family: var(--display); font-weight:600; font-size:15px;
+    background: var(--amber); color: #1b1300; border:none;
+    padding: 13px 26px; border-radius: 999px; cursor:pointer;
+    transition: transform .15s ease, box-shadow .15s ease;
+    box-shadow: 0 10px 30px -10px rgba(242,169,59,0.5);
+  }
+  .primary-btn:hover{ transform: translateY(-1px); }
+  .primary-btn:disabled{ opacity:0.5; cursor:progress; transform:none; }
+  .error-text{ color: var(--danger); font-family: var(--mono); font-size:12px; max-width:420px; }
+
+  /* ---------- Side panel ---------- */
+  .side-panel{
+    width: 240px; flex-shrink:0;
+    background: var(--panel); border:1px solid var(--line); border-radius: 14px;
+    padding: 18px 18px 14px;
+  }
+  .side-panel h2{
+    font-size:12px; letter-spacing:0.1em; text-transform:uppercase;
+    color: var(--text-faint); margin:0 0 12px; font-family: var(--mono);
+  }
+  .gesture-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:10px; }
+  .gesture-list li{
+    display:flex; flex-direction:column; gap:2px;
+    padding-bottom:9px; border-bottom: 1px solid var(--line);
+    font-size:12.5px;
+  }
+  .gesture-list li:last-child{ border-bottom:none; padding-bottom:0; }
+  .gesture-list b{ color: var(--text); font-weight:600; }
+  .gesture-list span{ color: var(--text-dim); font-family: var(--mono); font-size:11px; }
+
+  /* ---------- Toolbar ---------- */
+  .toolbar{
+    display:flex; flex-wrap:wrap; gap: 10px 18px; align-items:center; justify-content:center;
+    padding: 14px 22px 22px;
+    transition: opacity .2s ease, transform .2s ease;
+  }
+  .toolbar.hidden{ opacity:0; pointer-events:none; transform: translateY(8px); }
+  .tool-group{
+    display:flex; gap:6px; align-items:center;
+    background: var(--panel); border:1px solid var(--line); border-radius: 12px;
+    padding: 6px; backdrop-filter: blur(10px);
+  }
+  .toolbar-btn{
+    font-family: var(--display); font-size:12.5px; color: var(--text-dim);
+    background: transparent; border:1px solid transparent; border-radius:8px;
+    padding: 8px 12px; cursor:pointer; display:flex; align-items:center; gap:7px;
+    transition: all .12s ease;
+  }
+  .toolbar-btn:hover{ color: var(--text); background: rgba(255,255,255,0.05); }
+  .toolbar-btn[data-active="true"]{ color:#1b1300; background: var(--amber); }
+  .toolbar-btn kbd{
+    font-family: var(--mono); font-size:9.5px; color: var(--text-faint);
+    border:1px solid var(--line); border-radius:4px; padding:1px 4px;
+  }
+  .toolbar-btn[data-active="true"] kbd{ color: rgba(27,19,0,0.6); border-color: rgba(27,19,0,0.25); }
+  .file-btn{ position:relative; }
+
+  .swatch{
+    width:24px; height:24px; border-radius:50%; cursor:pointer;
+    border:2px solid rgba(255,255,255,0.15);
+    transition: transform .12s ease, border-color .12s ease;
+  }
+  .swatch:hover{ transform: scale(1.12); }
+  .swatch[data-active="true"]{ border-color: var(--amber); transform: scale(1.15); box-shadow: 0 0 0 2px var(--bg-deep), 0 0 0 3px var(--amber); }
+
+  .size-group{ font-family: var(--mono); font-size:12px; padding: 6px 4px; }
+  .size-group span{ min-width: 26px; text-align:center; color: var(--text); }
+  .size-group .toolbar-btn{ padding: 8px 12px; font-family: var(--mono); }
+
+  footer.toolbar .toolbar-btn[disabled]{ opacity:0.35; cursor:not-allowed; }
+
+  @media (max-width: 860px){
+    .side-panel{ width:100%; order:2; }
+    .stage{ flex-direction:column; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+
+  <header class="topbar">
+    <div class="brand"><span class="brand-dot"></span>AIR&nbsp;CANVAS</div>
+    <div class="status" id="statusText">STANDBY</div>
+    <div class="topbar-actions">
+      <button id="landmarksToggle" class="chip" data-active="true">LANDMARKS</button>
+      <button id="mirrorToggle" class="chip" data-active="true">MIRROR</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="viewfinder" id="viewfinder">
+      <div class="mirror-wrap" id="mirrorWrap">
+        <video id="cam" autoplay playsinline muted></video>
+        <canvas id="inkLayer"></canvas>
+        <canvas id="cursorLayer"></canvas>
+      </div>
+      <span class="bracket tl"></span><span class="bracket tr"></span>
+      <span class="bracket bl"></span><span class="bracket br"></span>
+
+      <div class="gesture-hud" id="gestureHud" style="display:none;">
+        <div class="hud-row"><span class="hud-label">GESTURE</span><span class="hud-value" id="gestureValue">—</span></div>
+        <div class="hud-row"><span class="hud-label">TOOL</span><span class="hud-value" id="toolValue">pen</span></div>
+        <div class="hud-row"><span class="hud-label">FPS</span><span class="hud-value" id="fpsValue">0</span></div>
+      </div>
+
+      <div class="start-overlay" id="startOverlay">
+        <h1>Draw in mid-air</h1>
+        <p>Point your index finger at the camera and start drawing. Hand tracking runs fully on-device — no video ever leaves your browser.</p>
+        <button id="startBtn" class="primary-btn">Enable Camera</button>
+        <p class="error-text" id="errorText" style="display:none;"></p>
+        <p class="hint" id="loadHint" style="display:none;">Loading hand-tracking model…</p>
+      </div>
+    </div>
+
+    <aside class="side-panel" id="sidePanel">
+      <h2>Gestures</h2>
+      <ul class="gesture-list">
+        <li><b>Index finger</b><span>Draw</span></li>
+        <li><b>Index + middle</b><span>Move cursor, no draw</span></li>
+        <li><b>Index+middle+ring</b><span>Erase</span></li>
+        <li><b>Four fingers, no thumb</b><span>Cycle color</span></li>
+        <li><b>Open palm, brief</b><span>Toggle toolbar</span></li>
+        <li><b>Open palm, held ~1s</b><span>Clear canvas</span></li>
+        <li><b>Closed fist</b><span>Pause</span></li>
+        <li><b>Thumbs up</b><span>Undo</span></li>
+        <li><b>Thumbs down</b><span>Redo</span></li>
+        <li><b>Double pinch</b><span>Save drawing</span></li>
+        <li><b>Long pinch + move up/down</b><span>Resize brush</span></li>
+        <li><b>Point + pinch on a button</b><span>Select toolbar item</span></li>
+      </ul>
+    </aside>
+  </main>
+
+  <footer class="toolbar hidden" id="toolbar">
+    <div class="tool-group" id="toolButtons"></div>
+    <div class="tool-group" id="colorSwatches"></div>
+    <div class="tool-group size-group">
+      <button class="toolbar-btn" data-action="size" data-value="-1">−</button>
+      <span id="sizeValue">8</span>
+      <button class="toolbar-btn" data-action="size" data-value="1">+</button>
+    </div>
+    <div class="tool-group">
+      <button class="toolbar-btn" data-action="action" data-value="undo">Undo<kbd>⌃Z</kbd></button>
+      <button class="toolbar-btn" data-action="action" data-value="redo">Redo<kbd>⌃Y</kbd></button>
+      <button class="toolbar-btn" data-action="action" data-value="clear">Clear<kbd>C</kbd></button>
+    </div>
+    <div class="tool-group">
+      <button class="toolbar-btn" data-action="action" data-value="save">Save<kbd>⌃S</kbd></button>
+      <button class="toolbar-btn" data-action="action" data-value="screenshot">Screenshot</button>
+      <label class="toolbar-btn file-btn">Load<input type="file" id="loadInput" accept="image/png" hidden></label>
+    </div>
+  </footer>
+</div>
+
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+/* ============================================================ *
+ *  gestures/static.js — single-frame hand-pose geometry
+ * ============================================================ */
+const LM = {
+  WRIST:0, THUMB_CMC:1, THUMB_MCP:2, THUMB_IP:3, THUMB_TIP:4,
+  INDEX_MCP:5, INDEX_PIP:6, INDEX_DIP:7, INDEX_TIP:8,
+  MIDDLE_MCP:9, MIDDLE_PIP:10, MIDDLE_DIP:11, MIDDLE_TIP:12,
+  RING_MCP:13, RING_PIP:14, RING_DIP:15, RING_TIP:16,
+  PINKY_MCP:17, PINKY_PIP:18, PINKY_DIP:19, PINKY_TIP:20,
+};
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function handBBoxDiagonal(lm){
+  let minX=Infinity, minY=Infinity, maxX=-Infinity, maxY=-Infinity;
+  for(const p of lm){
+    if(p.x<minX)minX=p.x; if(p.x>maxX)maxX=p.x;
+    if(p.y<minY)minY=p.y; if(p.y>maxY)maxY=p.y;
+  }
+  return Math.hypot(maxX-minX, maxY-minY) || 1e-6;
+}
+
+function fingerExtended(lm, tipIdx, pipIdx, mcpIdx){
+  const tip=lm[tipIdx], pip=lm[pipIdx], mcp=lm[mcpIdx], wrist=lm[LM.WRIST];
+  let dx=mcp.x-wrist.x, dy=mcp.y-wrist.y;
+  const norm=Math.hypot(dx,dy) || 1e-6;
+  dx/=norm; dy/=norm;
+  const tipProj=(tip.x-wrist.x)*dx+(tip.y-wrist.y)*dy;
+  const pipProj=(pip.x-wrist.x)*dx+(pip.y-wrist.y)*dy;
+  return tipProj > pipProj + 0.02;
+}
+
+function thumbExtended(lm){
+  const tip=lm[LM.THUMB_TIP], mcp=lm[LM.THUMB_MCP], palmRef=lm[LM.INDEX_MCP];
+  return dist(tip, palmRef) > dist(mcp, palmRef) * 1.15;
+}
+
+function getFingerState(lm){
+  const fs = {
+    thumb: thumbExtended(lm),
+    index: fingerExtended(lm, LM.INDEX_TIP, LM.INDEX_PIP, LM.INDEX_MCP),
+    middle: fingerExtended(lm, LM.MIDDLE_TIP, LM.MIDDLE_PIP, LM.MIDDLE_MCP),
+    ring: fingerExtended(lm, LM.RING_TIP, LM.RING_PIP, LM.RING_MCP),
+    pinky: fingerExtended(lm, LM.PINKY_TIP, LM.PINKY_PIP, LM.PINKY_MCP),
+  };
+  fs.count = () => [fs.thumb, fs.index, fs.middle, fs.ring, fs.pinky].filter(Boolean).length;
+  return fs;
+}
+
+function pinchDistance(lm){ return dist(lm[LM.THUMB_TIP], lm[LM.INDEX_TIP]) / handBBoxDiagonal(lm); }
+
+function thumbOrientation(lm){
+  const tip=lm[LM.THUMB_TIP], wrist=lm[LM.WRIST], middleMcp=lm[LM.MIDDLE_MCP];
+  const dy = tip.y - wrist.y;
+  const span = dist(middleMcp, wrist) || 1e-6;
+  if (dy < -0.3*span) return "up";
+  if (dy > 0.3*span) return "down";
+  return "neutral";
+}
+
+const isFist = fs => fs.count() === 0;
+const isOpenPalm = fs => fs.count() === 5;
+
+/* ============================================================ *
+ *  gestures/dynamic.js — debouncing, hold timers, pinch patterns
+ * ============================================================ */
+const OPEN_PALM_CLEAR_HOLD_SECONDS = 1.0;
+const now = () => performance.now() / 1000;
+
+class Debouncer{
+  constructor(requiredFrames=3){ this.requiredFrames=Math.max(1,requiredFrames); this.streak=0; }
+  update(cond){ this.streak = cond ? this.streak+1 : 0; return this.streak >= this.requiredFrames; }
+  reset(){ this.streak=0; }
+}
+
+class HoldTimer{
+  constructor(){ this.start=null; }
+  update(cond){
+    const t=now();
+    if(cond){ if(this.start===null) this.start=t; return t-this.start; }
+    this.start=null; return 0.0;
+  }
+  reset(){ this.start=null; }
+}
+
+class PinchPatternDetector{
+  constructor(doubleWindow=0.6, longHold=0.8){
+    this.doubleWindow=doubleWindow; this.longHold=longHold;
+    this.wasPinching=false; this.pinchStart=0; this.lastRelease=-999;
+    this.pendingSingle=false; this.longFired=false;
+  }
+  update(pinching){
+    const t=now();
+    const ev={pinchStart:false,pinchHeld:false,longPinch:false,singlePinch:false,doublePinch:false};
+    if(pinching && !this.wasPinching){ this.pinchStart=t; this.longFired=false; ev.pinchStart=true; }
+    if(pinching){
+      const held=t-this.pinchStart;
+      if(held>=this.longHold){
+        ev.pinchHeld=true;
+        if(!this.longFired){ ev.longPinch=true; this.longFired=true; }
+      }
+    }
+    if(!pinching && this.wasPinching){
+      const held=t-this.pinchStart;
+      if(held<this.longHold){
+        if(this.pendingSingle && (t-this.lastRelease)<=this.doubleWindow){
+          ev.doublePinch=true; this.pendingSingle=false;
+        } else { this.pendingSingle=true; }
+        this.lastRelease=t;
+      }
+    }
+    if(this.pendingSingle && !pinching && (t-this.lastRelease)>this.doubleWindow){
+      ev.singlePinch=true; this.pendingSingle=false;
+    }
+    this.wasPinching=pinching;
+    return ev;
+  }
+}
+
+/* ============================================================ *
+ *  gestures/classifier.js — combines static + dynamic into one
+ *  stable GestureFrame per hand per frame
+ * ============================================================ */
+const GestureType = {
+  IDLE:'IDLE', DRAW:'DRAW', CURSOR:'CURSOR', ERASER:'ERASER', CHANGE_COLOR:'CHANGE_COLOR',
+  TOOLBAR:'TOOLBAR', CLEAR_PENDING:'CLEAR_PENDING', PAUSE:'PAUSE', SELECT:'SELECT',
+};
+const GestureEvent = {
+  UNDO:'UNDO', REDO:'REDO', CLEAR_CANVAS:'CLEAR_CANVAS', SAVE:'SAVE',
+  BRUSH_RESIZE_START:'BRUSH_RESIZE_START', BRUSH_RESIZE_END:'BRUSH_RESIZE_END',
+};
+const POSE_TYPES = [GestureType.PAUSE, GestureType.DRAW, GestureType.CURSOR, GestureType.ERASER, GestureType.CHANGE_COLOR];
+
+class HandGestureClassifier{
+  constructor(cfg){
+    this.cfg=cfg;
+    this.poseDebouncers={};
+    for(const gt of POSE_TYPES) this.poseDebouncers[gt]=new Debouncer(cfg.confirmationFrames);
+    this.thumbUpDeb=new Debouncer(cfg.confirmationFrames);
+    this.thumbDownDeb=new Debouncer(cfg.confirmationFrames);
+    this.openPalmHold=new HoldTimer();
+    this.pinchPattern=new PinchPatternDetector(cfg.doublePinchWindow, cfg.longPinchHoldSeconds);
+    this.brushResizeActive=false;
+  }
+  update(lm){
+    const threshold = this.cfg.pinchThreshold / Math.max(this.cfg.sensitivity, 1e-3);
+    const fs = getFingerState(lm);
+    const pinchD = pinchDistance(lm);
+    const pinching = pinchD < threshold;
+    const indexTip = lm[LM.INDEX_TIP];
+    const events=[];
+
+    const pinchEv = this.pinchPattern.update(pinching);
+    if(pinchEv.doublePinch) events.push(GestureEvent.SAVE);
+    if(pinchEv.longPinch){ events.push(GestureEvent.BRUSH_RESIZE_START); this.brushResizeActive=true; }
+    if(!pinching && this.brushResizeActive){ events.push(GestureEvent.BRUSH_RESIZE_END); this.brushResizeActive=false; }
+
+    const thumbOnly = fs.thumb && !(fs.index||fs.middle||fs.ring||fs.pinky);
+    const orientation = thumbOnly ? thumbOrientation(lm) : "neutral";
+    if(this.thumbUpDeb.update(thumbOnly && orientation==="up")){ events.push(GestureEvent.UNDO); this.thumbUpDeb.reset(); }
+    if(this.thumbDownDeb.update(thumbOnly && orientation==="down")){ events.push(GestureEvent.REDO); this.thumbDownDeb.reset(); }
+
+    const openPalm = isOpenPalm(fs);
+    const holdSeconds = this.openPalmHold.update(openPalm);
+    const holdProgress = openPalm ? Math.min(holdSeconds/OPEN_PALM_CLEAR_HOLD_SECONDS,1) : 0;
+    if(openPalm && holdSeconds >= OPEN_PALM_CLEAR_HOLD_SECONDS){
+      events.push(GestureEvent.CLEAR_CANVAS);
+      this.openPalmHold.reset();
+    }
+
+    const gesture = this._resolvePose(fs, pinching, openPalm, holdSeconds);
+
+    return {
+      gesture, events, fingerState: fs,
+      indexTipNorm: [indexTip.x, indexTip.y],
+      pinchDist: pinchD, isPinching: pinching,
+      openPalmHoldProgress: holdProgress,
+      brushResizeActive: this.brushResizeActive,
+    };
+  }
+  _resolvePose(fs, pinching, openPalm, holdSeconds){
+    if(pinching) return GestureType.SELECT;
+    if(openPalm) return holdSeconds>0.15 ? GestureType.CLEAR_PENDING : GestureType.TOOLBAR;
+    const conditions = {
+      [GestureType.PAUSE]: isFist(fs),
+      [GestureType.DRAW]: fs.index && !fs.middle && !fs.ring && !fs.pinky,
+      [GestureType.CURSOR]: fs.index && fs.middle && !fs.ring && !fs.pinky,
+      [GestureType.ERASER]: fs.index && fs.middle && fs.ring && !fs.pinky,
+      [GestureType.CHANGE_COLOR]: fs.index && fs.middle && fs.ring && fs.pinky && !fs.thumb,
+    };
+    const confirmed={};
+    for(const gt of POSE_TYPES) confirmed[gt]=this.poseDebouncers[gt].update(conditions[gt]);
+    for(const gt of POSE_TYPES){
+      if(confirmed[gt]){ this._resetOthers(gt); return gt; }
+    }
+    return GestureType.IDLE;
+  }
+  _resetOthers(keep){
+    for(const gt of POSE_TYPES) if(gt!==keep) this.poseDebouncers[gt].reset();
+  }
+}
+
+/* ============================================================ *
+ *  core/smoothing.js — One-Euro filter + Catmull-Rom spline
+ * ============================================================ */
+class LowPass{
+  constructor(){ this.y=null; }
+  filter(v,alpha){ this.y = this.y===null ? v : alpha*v+(1-alpha)*this.y; return this.y; }
+}
+class OneEuroFilter1D{
+  constructor(minCutoff=1,beta=0,dCutoff=1){
+    this.minCutoff=minCutoff; this.beta=beta; this.dCutoff=dCutoff;
+    this.xf=new LowPass(); this.dxf=new LowPass(); this.lastT=null;
+  }
+  static alpha(cutoff,dt){ const tau=1/(2*Math.PI*cutoff); return 1/(1+tau/dt); }
+  filter(value, t){
+    const nowT = t ?? now();
+    const dt = this.lastT===null ? 1/30 : Math.max(nowT-this.lastT, 1e-6);
+    this.lastT=nowT;
+    const prevX = this.xf.y;
+    const dx = prevX===null ? 0 : (value-prevX)/dt;
+    const edx = this.dxf.filter(dx, OneEuroFilter1D.alpha(this.dCutoff,dt));
+    const cutoff = this.minCutoff + this.beta*Math.abs(edx);
+    return this.xf.filter(value, OneEuroFilter1D.alpha(cutoff,dt));
+  }
+  reset(){ this.xf=new LowPass(); this.dxf=new LowPass(); this.lastT=null; }
+}
+class PointSmoother{
+  constructor(minCutoff=1.2,beta=0.4,dCutoff=1.0){
+    this.fx=new OneEuroFilter1D(minCutoff,beta,dCutoff);
+    this.fy=new OneEuroFilter1D(minCutoff,beta,dCutoff);
+  }
+  filter([x,y], t){ return [this.fx.filter(x,t), this.fy.filter(y,t)]; }
+  reset(){ this.fx.reset(); this.fy.reset(); }
+}
+
+function catmullRomSpline(points, samplesPerSegment=6){
+  const pts=points;
+  if(pts.length<2) return pts.slice();
+  if(pts.length===2){
+    const [p0,p1]=pts, out=[];
+    for(let t=0;t<=samplesPerSegment;t++){
+      out.push([p0[0]+(p1[0]-p0[0])*t/samplesPerSegment, p0[1]+(p1[1]-p0[1])*t/samplesPerSegment]);
+    }
+    return out;
+  }
+  const padded=[pts[0], ...pts, pts[pts.length-1]];
+  const result=[];
+  for(let i=1;i<padded.length-2;i++){
+    const p0=padded[i-1], p1=padded[i], p2=padded[i+1], p3=padded[i+2];
+    for(let ts=0; ts<samplesPerSegment; ts++){
+      const t=ts/samplesPerSegment, t2=t*t, t3=t2*t;
+      const x=0.5*(2*p1[0]+(-p0[0]+p2[0])*t+(2*p0[0]-5*p1[0]+4*p2[0]-p3[0])*t2+(-p0[0]+3*p1[0]-3*p2[0]+p3[0])*t3);
+      const y=0.5*(2*p1[1]+(-p0[1]+p2[1])*t+(2*p0[1]-5*p1[1]+4*p2[1]-p3[1])*t2+(-p0[1]+3*p1[1]-3*p2[1]+p3[1])*t3);
+      result.push([x,y]);
+    }
+  }
+  result.push(pts[pts.length-1]);
+  return result;
+}
+
+/* ============================================================ *
+ *  core/drawing.js — the drawing engine
+ * ============================================================ */
+const ToolType = { PEN:'pen', MARKER:'marker', PENCIL:'pencil', BRUSH:'brush', NEON:'neon', HIGHLIGHTER:'highlighter', ERASER:'eraser' };
+const TOOL_PROFILES = {
+  pen:         { opacity:1.00, blur:0, sizeMult:1.0 },
+  marker:      { opacity:0.90, blur:1, sizeMult:1.6 },
+  pencil:      { opacity:0.75, blur:0, sizeMult:0.6 },
+  brush:       { opacity:0.95, blur:2, sizeMult:1.3 },
+  neon:        { opacity:1.00, blur:6, sizeMult:1.1 },
+  highlighter: { opacity:0.35, blur:0, sizeMult:2.5 },
+};
+
+class DrawingEngine{
+  constructor(width, height, cfg){
+    this.cfg=cfg;
+    this.width=width; this.height=height;
+    this.layer=document.createElement('canvas');
+    this.layer.width=width; this.layer.height=height;
+    this.ctx=this.layer.getContext('2d');
+    this.tmp=document.createElement('canvas');
+    this.tmp.width=width; this.tmp.height=height;
+    this.tmpCtx=this.tmp.getContext('2d');
+    this.active=null;
+    this.maxSpeedForPressure=2500;
+  }
+  resize(w,h){
+    if(w===this.width && h===this.height) return;
+    const newLayer=document.createElement('canvas'); newLayer.width=w; newLayer.height=h;
+    newLayer.getContext('2d').drawImage(this.layer,0,0);
+    this.layer=newLayer; this.ctx=newLayer.getContext('2d');
+    this.tmp=document.createElement('canvas'); this.tmp.width=w; this.tmp.height=h;
+    this.tmpCtx=this.tmp.getContext('2d');
+    this.width=w; this.height=h;
+  }
+  clear(){ this.ctx.clearRect(0,0,this.width,this.height); }
+  snapshotDataURL(){ return this.layer.toDataURL('image/png'); }
+  restoreFromDataURL(url){
+    return new Promise(resolve=>{
+      const img=new Image();
+      img.onload=()=>{
+        this.ctx.clearRect(0,0,this.width,this.height);
+        this.ctx.drawImage(img,0,0,this.width,this.height);
+        resolve();
+      };
+      img.src=url;
+    });
+  }
+  beginStroke(tool,color,size,opacity){ this.active={tool,color,size,opacity,points:[],pressures:[]}; }
+  _speedToPressure(speed){
+    const n=Math.min(speed/this.maxSpeedForPressure,1);
+    return Math.max(0.4, 1-0.6*n);
+  }
+  extendStroke(point, speed=0){
+    if(!this.active) return;
+    const pressure=this._speedToPressure(speed);
+    this.active.points.push(point);
+    this.active.pressures.push(pressure);
+    this._renderSegment();
+  }
+  endStroke(){ this.active=null; }
+  _blurCanvas(srcCanvas, px){
+    const out=document.createElement('canvas'); out.width=this.width; out.height=this.height;
+    const octx=out.getContext('2d');
+    octx.filter=`blur(${px}px)`;
+    octx.drawImage(srcCanvas,0,0);
+    return out;
+  }
+  _renderSegment(){
+    const s=this.active;
+    if(!s || s.points.length<2) return;
+    const profile=TOOL_PROFILES[s.tool];
+    const window=s.points.slice(-5);
+    const smoothed=catmullRomSpline(window,6);
+    const pressure=s.pressures[s.pressures.length-1];
+    const radius=Math.max(1, (s.size*profile.sizeMult*pressure)/2);
+    const alpha=s.opacity*profile.opacity;
+
+    const tctx=this.tmpCtx;
+    tctx.clearRect(0,0,this.width,this.height);
+    tctx.strokeStyle=s.color; tctx.fillStyle=s.color;
+    tctx.lineJoin='round'; tctx.lineCap='round';
+    tctx.lineWidth=radius*2;
+    tctx.beginPath();
+    tctx.moveTo(smoothed[0][0], smoothed[0][1]);
+    for(let i=1;i<smoothed.length;i++) tctx.lineTo(smoothed[i][0], smoothed[i][1]);
+    tctx.stroke();
+    const last=smoothed[smoothed.length-1];
+    tctx.beginPath(); tctx.arc(last[0],last[1],radius,0,Math.PI*2); tctx.fill();
+
+    let source=this.tmp;
+    if(profile.blur>0) source=this._blurCanvas(this.tmp, profile.blur*2+1);
+
+    if(s.tool===ToolType.NEON){
+      const glow=this._blurCanvas(this.tmp, 25);
+      this.ctx.save(); this.ctx.globalAlpha=alpha*0.6; this.ctx.drawImage(glow,0,0); this.ctx.restore();
+    }
+    this.ctx.save(); this.ctx.globalAlpha=alpha; this.ctx.drawImage(source,0,0); this.ctx.restore();
+  }
+  erase(point,size){
+    const radius=(size*this.cfg.eraserSizeMultiplier)/2;
+    this.ctx.save();
+    this.ctx.globalCompositeOperation='destination-out';
+    this.ctx.beginPath(); this.ctx.arc(point[0],point[1],radius,0,Math.PI*2); this.ctx.fill();
+    this.ctx.restore();
+  }
+}
+
+/* ============================================================ *
+ *  core/history.js — bounded undo/redo stack
+ * ============================================================ */
+class HistoryManager{
+  constructor(max=50){ this.max=max; this.undoStack=[]; this.redoStack=[]; }
+  push(snapshot){
+    this.undoStack.push(snapshot);
+    if(this.undoStack.length>this.max) this.undoStack.shift();
+    this.redoStack=[];
+  }
+  undo(current){
+    if(this.undoStack.length===0) return null;
+    this.redoStack.push(current);
+    if(this.redoStack.length>this.max) this.redoStack.shift();
+    return this.undoStack.pop();
+  }
+  redo(current){
+    if(this.redoStack.length===0) return null;
+    this.undoStack.push(current);
+    return this.redoStack.pop();
+  }
+}
+
+/* ============================================================ *
+ *  core/utils.js — FPS counter
+ * ============================================================ */
+class FPSCounter{
+  constructor(){ this.last=performance.now(); this.fps=0; this.smoothing=0.9; }
+  tick(){
+    const t=performance.now(); const dt=(t-this.last)/1000; this.last=t;
+    const inst=dt>0?1/dt:0;
+    this.fps = this.fps ? this.fps*this.smoothing+inst*(1-this.smoothing) : inst;
+    return this.fps;
+  }
+}
+
+/* ============================================================ *
+ *  App config (mirrors config.py defaults)
+ * ============================================================ */
+const CONFIG = {
+  gesture: { pinchThreshold:0.055, confirmationFrames:3, doublePinchWindow:0.6, longPinchHoldSeconds:0.8, sensitivity:1.0 },
+  smoothing: { minCutoff:1.2, beta:0.4, dCutoff:1.0 },
+  drawing: {
+    defaultColor:'#ffffff', defaultBrushSize:8, minBrushSize:2, maxBrushSize:60,
+    defaultTool:'pen', defaultOpacity:1.0, eraserSizeMultiplier:3.0, maxUndoHistory:50,
+    palette: ['#ffffff','#ff0000','#00ff00','#0000ff','#ffff00','#ff00ff','#00ffff','#ff8000','#800080','#000000'],
+  },
+};
+const TOOL_LABELS = { pen:['Pen','P'], marker:['Marker','M'], pencil:['Pencil','N'], brush:['Brush','B'], neon:['Neon','G'], highlighter:['Highlighter','H'], eraser:['Eraser','E'] };
+const GESTURE_COLORS = {
+  DRAW: '#f2a93b', CURSOR:'#8c7cf6', ERASER:'#e8604c', CHANGE_COLOR:'#63c88a',
+  TOOLBAR:'#8c7cf6', CLEAR_PENDING:'#e8604c', PAUSE:'#5b5c64', SELECT:'#f2a93b', IDLE:'#5b5c64',
+};
+
+/* ============================================================ *
+ *  DOM references
+ * ============================================================ */
+const $ = id => document.getElementById(id);
+const video = $('cam');
+const inkCanvas = $('inkLayer');
+const inkCtx = inkCanvas.getContext('2d');
+const cursorCanvas = $('cursorLayer');
+const cursorCtx = cursorCanvas.getContext('2d');
+const mirrorWrap = $('mirrorWrap');
+const startOverlay = $('startOverlay');
+const startBtn = $('startBtn');
+const errorText = $('errorText');
+const loadHint = $('loadHint');
+const statusText = $('statusText');
+const gestureHud = $('gestureHud');
+const gestureValue = $('gestureValue');
+const toolValueEl = $('toolValue');
+const fpsValue = $('fpsValue');
+const toolbarEl = $('toolbar');
+const toolButtonsEl = $('toolButtons');
+const colorSwatchesEl = $('colorSwatches');
+const sizeValueEl = $('sizeValue');
+const landmarksToggle = $('landmarksToggle');
+const mirrorToggle = $('mirrorToggle');
+const loadInput = $('loadInput');
+
+/* ---- build toolbar buttons ---- */
+for(const tool of ['pen','marker','pencil','brush','neon','highlighter','eraser']){
+  const [label,key] = TOOL_LABELS[tool];
+  const btn=document.createElement('button');
+  btn.className='toolbar-btn'; btn.dataset.action='tool'; btn.dataset.value=tool;
+  btn.innerHTML=`${label}<kbd>${key}</kbd>`;
+  toolButtonsEl.appendChild(btn);
+}
+for(let i=0;i<CONFIG.drawing.palette.length;i++){
+  const c=CONFIG.drawing.palette[i];
+  const sw=document.createElement('button');
+  sw.className='swatch'; sw.dataset.action='color'; sw.dataset.value=String(i);
+  sw.style.background=c; sw.title=c;
+  colorSwatchesEl.appendChild(sw);
+}
+
+/* ============================================================ *
+ *  App state
+ * ============================================================ */
+const state = {
+  running:false,
+  showLandmarks:true,
+  mirror:true,
+  toolbarVisible:false,
+  tool: CONFIG.drawing.defaultTool,
+  color: CONFIG.drawing.defaultColor,
+  brushSize: CONFIG.drawing.defaultBrushSize,
+  isStrokeActive:false,
+  historyPushedForStroke:false,
+  brushResizeStart:null,
+  brushResizeStartSize: CONFIG.drawing.defaultBrushSize,
+};
+
+let drawingEngine=null;
+let history=new HistoryManager(CONFIG.drawing.maxUndoHistory);
+const classifiers=new Map();
+const smoothers=new Map();
+const prevGesture=new Map();
+const prevPinching=new Map();
+const fpsCounter=new FPSCounter();
+let handLandmarker=null;
+let videoW=1280, videoH=720;
+let lastVideoTime=-1;
+let lastPoint=null, lastPointTime=null;
+
+function refreshToolbarUI(){
+  toolButtonsEl.querySelectorAll('.toolbar-btn').forEach(b=>{
+    b.dataset.active = String(b.dataset.value===state.tool);
+  });
+  colorSwatchesEl.querySelectorAll('.swatch').forEach((sw,i)=>{
+    sw.dataset.active = String(CONFIG.drawing.palette[i]===state.color);
+  });
+  sizeValueEl.textContent = state.brushSize;
+}
+refreshToolbarUI();
+
+function setTool(tool){ state.tool=tool; toolValueEl.textContent=tool; refreshToolbarUI(); }
+function setColor(hex){ state.color=hex; refreshToolbarUI(); }
+function adjustBrushSize(delta){
+  state.brushSize = Math.min(CONFIG.drawing.maxBrushSize, Math.max(CONFIG.drawing.minBrushSize, state.brushSize+delta));
+  refreshToolbarUI();
+}
+function toggleToolbar(force){
+  state.toolbarVisible = force!==undefined ? force : !state.toolbarVisible;
+  toolbarEl.classList.toggle('hidden', !state.toolbarVisible);
+}
+async function undo(){
+  const restored = history.undo(drawingEngine.snapshotDataURL());
+  if(restored) await drawingEngine.restoreFromDataURL(restored);
+}
+async function redo(){
+  const restored = history.redo(drawingEngine.snapshotDataURL());
+  if(restored) await drawingEngine.restoreFromDataURL(restored);
+}
+function clearCanvas(){
+  history.push(drawingEngine.snapshotDataURL());
+  drawingEngine.clear();
+}
+function downloadCanvas(canvas, filename){
+  canvas.toBlob(blob=>{
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement('a'); a.href=url; a.download=filename; a.click();
+    setTimeout(()=>URL.revokeObjectURL(url), 2000);
+  }, 'image/png');
+}
+function saveDrawing(){
+  const out=document.createElement('canvas'); out.width=videoW; out.height=videoH;
+  const octx=out.getContext('2d');
+  if(state.mirror){ octx.translate(videoW,0); octx.scale(-1,1); }
+  octx.drawImage(drawingEngine.layer,0,0);
+  downloadCanvas(out, `air-canvas-drawing-${Date.now()}.png`);
+  flashStatus('Drawing saved');
+}
+function takeScreenshot(){
+  const out=document.createElement('canvas'); out.width=videoW; out.height=videoH;
+  const octx=out.getContext('2d');
+  if(state.mirror){ octx.translate(videoW,0); octx.scale(-1,1); }
+  octx.drawImage(video,0,0,videoW,videoH);
+  octx.drawImage(drawingEngine.layer,0,0);
+  downloadCanvas(out, `air-canvas-screenshot-${Date.now()}.png`);
+  flashStatus('Screenshot saved');
+}
+async function loadDrawingFile(file){
+  const url=URL.createObjectURL(file);
+  history.push(drawingEngine.snapshotDataURL());
+  await drawingEngine.restoreFromDataURL(url);
+  URL.revokeObjectURL(url);
+  flashStatus(`Loaded ${file.name}`);
+}
+let statusFlashTimer=null;
+function flashStatus(msg){
+  statusText.textContent = msg.toUpperCase();
+  clearTimeout(statusFlashTimer);
+  statusFlashTimer=setTimeout(()=>{ statusText.textContent = lastPersistentStatus; }, 2200);
+}
+let lastPersistentStatus='STANDBY';
+function setPersistentStatus(msg){ lastPersistentStatus=msg; if(!statusFlashTimer) statusText.textContent=msg; }
+
+/* ---- toolbar / keyboard wiring ---- */
+document.body.addEventListener('click', e=>{
+  const btn = e.target.closest('.toolbar-btn, .swatch');
+  if(!btn) return;
+  handleToolbarAction(btn.dataset.action, btn.dataset.value);
+});
+function handleToolbarAction(action, value){
+  if(action==='tool') setTool(value);
+  else if(action==='color') setColor(CONFIG.drawing.palette[Number(value)]);
+  else if(action==='size') adjustBrushSize(Number(value)*2);
+  else if(action==='action'){
+    ({ undo, redo, clear:clearCanvas, save:saveDrawing, screenshot:takeScreenshot })[value]?.();
+  }
+}
+loadInput.addEventListener('change', e=>{
+  if(e.target.files[0]) loadDrawingFile(e.target.files[0]);
+  e.target.value='';
+});
+landmarksToggle.addEventListener('click', ()=>{
+  state.showLandmarks=!state.showLandmarks;
+  landmarksToggle.dataset.active=String(state.showLandmarks);
+});
+mirrorToggle.addEventListener('click', ()=>{
+  state.mirror=!state.mirror;
+  mirrorToggle.dataset.active=String(state.mirror);
+  mirrorWrap.classList.toggle('no-mirror', !state.mirror);
+});
+
+const KEY_BINDINGS = {
+  'p': ()=>setTool('pen'), 'm': ()=>setTool('marker'), 'n': ()=>setTool('pencil'),
+  'b': ()=>setTool('brush'), 'g': ()=>setTool('neon'), 'h': ()=>setTool('highlighter'), 'e': ()=>setTool('eraser'),
+  't': ()=>toggleToolbar(), 'c': ()=>clearCanvas(),
+  '+': ()=>adjustBrushSize(2), '=': ()=>adjustBrushSize(2), '-': ()=>adjustBrushSize(-2),
+};
+window.addEventListener('keydown', e=>{
+  if(!state.running) return;
+  const k=e.key.toLowerCase();
+  if((e.ctrlKey||e.metaKey) && k==='z'){ e.preventDefault(); undo(); return; }
+  if((e.ctrlKey||e.metaKey) && k==='y'){ e.preventDefault(); redo(); return; }
+  if((e.ctrlKey||e.metaKey) && e.shiftKey && k==='s'){ e.preventDefault(); takeScreenshot(); return; }
+  if((e.ctrlKey||e.metaKey) && k==='s'){ e.preventDefault(); saveDrawing(); return; }
+  if(e.ctrlKey||e.metaKey||e.altKey) return;
+  if(KEY_BINDINGS[k]){ e.preventDefault(); KEY_BINDINGS[k](); }
+});
+
+/* ============================================================ *
+ *  Camera + MediaPipe bootstrap
+ * ============================================================ */
+startBtn.addEventListener('click', startApp);
+
+async function startApp(){
+  startBtn.disabled=true;
+  errorText.style.display='none';
+  loadHint.style.display='block';
+  setPersistentStatus('LOADING MODEL…');
+
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({ video:{ width:{ideal:1280}, height:{ideal:720} }, audio:false });
+    video.srcObject = stream;
+    await new Promise(res=>{ video.onloadedmetadata=()=>{ video.play(); res(); }; });
+    videoW = video.videoWidth || 1280;
+    videoH = video.videoHeight || 720;
+
+    inkCanvas.width=videoW; inkCanvas.height=videoH;
+    cursorCanvas.width=videoW; cursorCanvas.height=videoH;
+    drawingEngine = new DrawingEngine(videoW, videoH, CONFIG.drawing);
+
+    const vision = await FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+    );
+    handLandmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: {
+        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        delegate: "GPU",
+      },
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.6,
+      minHandPresenceConfidence: 0.6,
+      minTrackingConfidence: 0.5,
+    });
+
+    startOverlay.style.display='none';
+    gestureHud.style.display='flex';
+    state.running=true;
+    toggleToolbar(true);
+    setPersistentStatus('TRACKING…');
+    requestAnimationFrame(renderLoop);
+  }catch(err){
+    console.error(err);
+    startBtn.disabled=false;
+    loadHint.style.display='none';
+    errorText.style.display='block';
+    if(err.name==='NotAllowedError') errorText.textContent='Camera permission denied. Allow camera access and try again.';
+    else if(err.name==='NotFoundError') errorText.textContent='No camera was found on this device.';
+    else errorText.textContent=`Could not start: ${err.message || err}`;
+    setPersistentStatus('CAMERA ERROR');
+  }
+}
+
+/* ============================================================ *
+ *  Per-frame processing (mirrors ui.py's MainWindow._on_tick /
+ *  _process_hand)
+ * ============================================================ */
+function ikey(handedness, index){ return handedness || `hand${index}`; }
+
+function processHand(landmarks, handedness, isPrimary, gestureLabelOut){
+  const key = ikey(handedness, 0);
+  let classifier = classifiers.get(key);
+  if(!classifier){ classifier=new HandGestureClassifier(CONFIG.gesture); classifiers.set(key, classifier); }
+  let smoother = smoothers.get(key);
+  if(!smoother){ smoother=new PointSmoother(CONFIG.smoothing.minCutoff, CONFIG.smoothing.beta, CONFIG.smoothing.dCutoff); smoothers.set(key, smoother); }
+
+  const gframe = classifier.update(landmarks);
+  if(!isPrimary) return gframe;
+
+  const smoothedNorm = smoother.filter(gframe.indexTipNorm);
+  const px = [smoothedNorm[0]*videoW, smoothedNorm[1]*videoH];
+
+  const t=now();
+  let speed=0;
+  if(lastPoint){
+    const dt = t-lastPointTime;
+    if(dt>0) speed = Math.hypot(px[0]-lastPoint[0], px[1]-lastPoint[1]) / dt;
+  }
+  lastPoint=px; lastPointTime=t;
+
+  const pGesture = prevGesture.get(key) || GestureType.IDLE;
+  const pPinch = prevPinching.get(key) || false;
+
+  for(const event of gframe.events) handleGestureEvent(event);
+
+  if(gframe.gesture===GestureType.DRAW) handleDraw(px, speed);
+  else endActiveStroke();
+
+  if(gframe.gesture===GestureType.ERASER) drawingEngine.erase(px, state.brushSize);
+
+  if(gframe.gesture===GestureType.CHANGE_COLOR && pGesture!==GestureType.CHANGE_COLOR) cycleColor();
+
+  const inOpenPalm = g => g===GestureType.TOOLBAR || g===GestureType.CLEAR_PENDING;
+  if(inOpenPalm(gframe.gesture) && !inOpenPalm(pGesture)) toggleToolbar();
+
+  if(gframe.gesture===GestureType.SELECT && gframe.isPinching && !pPinch) trySelectToolbarButton(px);
+
+  if(gframe.brushResizeActive && state.brushResizeStart){
+    const dy = state.brushResizeStart[1]-px[1];
+    state.brushSize = Math.min(CONFIG.drawing.maxBrushSize, Math.max(CONFIG.drawing.minBrushSize, state.brushResizeStartSize + Math.floor(dy/4)));
+    refreshToolbarUI();
+  } else if(gframe.events.includes(GestureEvent.BRUSH_RESIZE_START)){
+    state.brushResizeStart=px; state.brushResizeStartSize=state.brushSize;
+  }
+  if(!gframe.brushResizeActive) state.brushResizeStart=null;
+
+  prevGesture.set(key, gframe.gesture);
+  prevPinching.set(key, gframe.isPinching);
+  gestureLabelOut.value = gframe.gesture;
+  gestureLabelOut.px = px;
+  gestureLabelOut.frame = gframe;
+  return gframe;
+}
+
+function handleGestureEvent(event){
+  if(event===GestureEvent.UNDO) undo();
+  else if(event===GestureEvent.REDO) redo();
+  else if(event===GestureEvent.CLEAR_CANVAS) clearCanvas();
+  else if(event===GestureEvent.SAVE) saveDrawing();
+}
+function handleDraw(px, speed){
+  if(!state.isStrokeActive){
+    if(!state.historyPushedForStroke){ history.push(drawingEngine.snapshotDataURL()); state.historyPushedForStroke=true; }
+    drawingEngine.beginStroke(state.tool, state.color, state.brushSize, CONFIG.drawing.defaultOpacity);
+    state.isStrokeActive=true;
+  }
+  drawingEngine.extendStroke(px, speed);
+}
+function endActiveStroke(){
+  if(state.isStrokeActive){ drawingEngine.endStroke(); state.isStrokeActive=false; state.historyPushedForStroke=false; }
+}
+function cycleColor(){
+  const palette=CONFIG.drawing.palette;
+  const idx=palette.indexOf(state.color);
+  setColor(palette[(idx+1)%palette.length]);
+}
+function trySelectToolbarButton(px){
+  const rect = mirrorWrap.getBoundingClientRect();
+  const fracX = state.mirror ? (1 - px[0]/videoW) : (px[0]/videoW);
+  const screenX = rect.left + fracX*rect.width;
+  const screenY = rect.top + (px[1]/videoH)*rect.height;
+  const el = document.elementFromPoint(screenX, screenY);
+  const btn = el && el.closest ? el.closest('.toolbar-btn, .swatch') : null;
+  if(btn) btn.click();
+}
+
+/* ---- landmark + cursor overlay rendering ---- */
+const HAND_CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[17,18],[18,19],[19,20],
+  [0,17],
+];
+function drawLandmarks(landmarks, primary){
+  cursorCtx.strokeStyle = primary ? 'rgba(99,200,138,0.7)' : 'rgba(150,150,150,0.5)';
+  cursorCtx.lineWidth=1.5;
+  cursorCtx.beginPath();
+  for(const [a,b] of HAND_CONNECTIONS){
+    const pa=landmarks[a], pb=landmarks[b];
+    cursorCtx.moveTo(pa.x*videoW, pa.y*videoH);
+    cursorCtx.lineTo(pb.x*videoW, pb.y*videoH);
+  }
+  cursorCtx.stroke();
+  cursorCtx.fillStyle = primary ? '#63c88a' : '#969696';
+  for(const lm of landmarks){
+    cursorCtx.beginPath();
+    cursorCtx.arc(lm.x*videoW, lm.y*videoH, 3, 0, Math.PI*2);
+    cursorCtx.fill();
+  }
+}
+function drawCursor(px, gframe){
+  const color = GESTURE_COLORS[gframe.gesture] || '#ffffff';
+  cursorCtx.save();
+  cursorCtx.beginPath();
+  cursorCtx.arc(px[0], px[1], 10, 0, Math.PI*2);
+  cursorCtx.strokeStyle=color; cursorCtx.lineWidth=2.5;
+  cursorCtx.stroke();
+  if(gframe.gesture===GestureType.CLEAR_PENDING){
+    cursorCtx.beginPath();
+    cursorCtx.arc(px[0], px[1], 16, -Math.PI/2, -Math.PI/2 + gframe.openPalmHoldProgress*Math.PI*2);
+    cursorCtx.strokeStyle='#e8604c'; cursorCtx.lineWidth=3;
+    cursorCtx.stroke();
+  }
+  cursorCtx.restore();
+}
+
+/* ---- main render loop ---- */
+async function renderLoop(){
+  if(!state.running){ return; }
+  if(video.currentTime!==lastVideoTime && handLandmarker){
+    lastVideoTime=video.currentTime;
+    const results = handLandmarker.detectForVideo(video, performance.now());
+
+    drawingEngine.resize(videoW, videoH);
+    cursorCtx.clearRect(0,0,videoW,videoH);
+
+    const fps=fpsCounter.tick();
+    fpsValue.textContent = Math.round(fps);
+
+    const hands = results.landmarks || [];
+    if(hands.length===0){
+      endActiveStroke();
+      setPersistentStatus('NO HAND DETECTED');
+      gestureValue.textContent='—';
+    } else {
+      setPersistentStatus(hands.length>1 ? 'MULTIPLE HANDS — USING PRIMARY' : 'TRACKING OK');
+      const labelOut={};
+      for(let i=0;i<hands.length;i++){
+        const landmarks=hands[i];
+        const handedness = results.handednesses?.[i]?.[0]?.categoryName || `hand${i}`;
+        const isPrimary = i===0;
+        processHand(landmarks, handedness, isPrimary, labelOut);
+        if(state.showLandmarks) drawLandmarks(landmarks, isPrimary);
+      }
+      if(labelOut.value){
+        gestureValue.textContent = labelOut.value;
+        if(labelOut.px) drawCursor(labelOut.px, labelOut.frame);
+      }
+    }
+
+    // The DrawingEngine renders onto its own offscreen layer canvas so
+    // strokes/undo-redo snapshots stay independent of what's on screen;
+    // copy that layer onto the visible ink canvas every frame.
+    inkCtx.clearRect(0,0,videoW,videoH);
+    inkCtx.drawImage(drawingEngine.layer, 0, 0);
+  }
+  requestAnimationFrame(renderLoop);
+}
+</script>
+</body>
+</html>
